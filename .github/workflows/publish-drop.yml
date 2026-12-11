@@ -1,0 +1,119 @@
+name: Publish to dropshelf
+
+# Publishes a build artifact or site to the homelab dropshelf shelf so that
+# every agent can fetch it at <slug>.drop.lan.elementalai.tech.
+#
+# Required repository secrets:
+#   DROPSHELF_URL     https://drop.lan.elementalai.tech
+#   DROPSHELF_TOKEN   an agent PAT for the shelf (BWS: dropshelf-agent-token-fleet)
+#
+# The shelf is LAN only and is not published to the internet, so this workflow
+# runs on the fleet's self-hosted runner (group enterprise/Default), never on a
+# GitHub-hosted runner. There is deliberately no hosted fallback.
+on:
+  workflow_call:
+    inputs:
+      slug:
+        description: Drop slug to publish
+        required: true
+        type: string
+      path:
+        description: Directory to publish
+        required: false
+        type: string
+        default: '.'
+      type:
+        description: Drop type
+        required: false
+        type: string
+        default: 'site'
+      note:
+        description: One line describing this version
+        required: false
+        type: string
+        default: ''
+      visibility:
+        description: public, restricted or private
+        required: false
+        type: string
+        default: 'public'
+    secrets:
+      DROPSHELF_URL:
+        required: true
+      DROPSHELF_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: Drop slug to publish
+        required: true
+        type: string
+      path:
+        description: Directory to publish
+        required: false
+        type: string
+        default: '.'
+      type:
+        description: Drop type
+        required: false
+        type: string
+        default: 'site'
+      note:
+        description: One line describing this version
+        required: false
+        type: string
+        default: ''
+      visibility:
+        description: public, restricted or private
+        required: false
+        type: string
+        default: 'public'
+
+jobs:
+  publish:
+    runs-on: [self-hosted, Default, Linux, X64, eai-linux]
+    permissions:
+      contents: read
+    env:
+      DROPSHELF_URL: ${{ secrets.DROPSHELF_URL }}
+      DROPSHELF_TOKEN: ${{ secrets.DROPSHELF_TOKEN }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install the dropshelf CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v dropshelf >/dev/null 2>&1; then
+            echo "using preinstalled dropshelf: $(command -v dropshelf)"
+            exit 0
+          fi
+          version=0.1.0
+          base=https://github.com/dropshelf/dropshelf/releases/download/v${version}
+          curl -fsSLO "${base}/dropshelf_v${version}_linux_amd64.tar.gz"
+          curl -fsSLO "${base}/SHA256SUMS"
+          grep 'linux_amd64.tar.gz' SHA256SUMS | sha256sum -c -
+          tar -xzf "dropshelf_v${version}_linux_amd64.tar.gz"
+          install -m 0755 dropshelf "${HOME}/.local/bin/dropshelf"
+
+      - name: Verify the shelf is reachable and the token works
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${HOME}/.local/bin/dropshelf" whoami
+          "${HOME}/.local/bin/dropshelf" list
+
+      - name: Publish the drop
+        shell: bash
+        env:
+          DROP_SLUG: ${{ inputs.slug }}
+          DROP_PATH: ${{ inputs.path }}
+          DROP_TYPE: ${{ inputs.type }}
+          DROP_NOTE: ${{ inputs.note }}
+          DROP_VISIBILITY: ${{ inputs.visibility }}
+        run: |
+          set -euo pipefail
+          args=(--slug "${DROP_SLUG}" --type "${DROP_TYPE}" --visibility "${DROP_VISIBILITY}" --publish)
+          if [ -n "${DROP_NOTE}" ]; then args+=(--note "${DROP_NOTE}"); fi
+          "${HOME}/.local/bin/dropshelf" push "${DROP_PATH}" "${args[@]}"
